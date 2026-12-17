@@ -35,7 +35,7 @@ const blocIndex = (bloc?: string) => {
 interface RawMember { MkId?: number; FirstName?: string; LastName?: string; PositionName?: string }
 interface RawCommittee { CommitteeId?: number; CommitteeName?: string; members?: RawMember[] }
 interface RawMk { MkID?: number; FirstName?: string; LastName?: string; faction_name?: string }
-interface RawListed { id?: number; name?: string; ParentName?: string }
+interface RawListed { id?: number; name?: string; ParentName?: string; chairman?: string }
 
 type Role = 'chair' | 'member' | 'sub';
 const RANK: Record<Role, number> = { chair: 0, member: 1, sub: 2 };
@@ -138,13 +138,26 @@ function build(all: RawCommittee[], mkList: RawMk[], listed: RawListed[], dir: O
       byKey.set(p.key, { key: p.key, name: p.name, party: p.party, bloc: p.bloc, role, label });
     }
     const members = [...byKey.values()];
+    const l = listedByName.get(name);
+    // The members list may keep a chair who was replaced next to the new one (seen 17.12.2026:
+    // two chairs in ועדת הכספים). The committee's own page names one chair — that one is shown
+    // as the chair; the other stays a member, marked as the Knesset lists them.
+    const chairs = members.filter(m => m.role === 'chair');
+    const official = norm(l?.chairman ?? '');
+    const current = official ? chairs.find(m => norm(m.name) === official) : undefined;
+    if (current && chairs.length > 1) {
+      for (const m of chairs) {
+        if (m === current) continue;
+        m.role = 'member';
+        m.label = 'רשום גם כיו"ר';
+      }
+    }
     const counts = BLOCS.map(() => 0);
     for (const m of members) {
       people.get(m.key)?.seats.push({ key, committee: name, label: m.label });
       if (m.role !== 'sub') counts[m.bloc]++;
     }
     const regular = members.filter(m => m.role !== 'sub').length;
-    const l = listedByName.get(name);
     return {
       key, name, members, counts, regular,
       subs: members.length - regular,
