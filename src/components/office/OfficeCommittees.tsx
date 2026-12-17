@@ -16,7 +16,6 @@ import s from './Office.module.css';
 // cannot be placed either way is shown as "לא משויך", never guessed.
 
 const API = 'https://www.knesset.gov.il/WebSiteApi/knessetapi/';
-const KNESSET_ID = 26; // the current Knesset
 const KNESSET_PAGE = 'https://main.knesset.gov.il/apps/committees';
 
 // Bloc order = display order. The last entry holds whoever could not be placed.
@@ -35,7 +34,16 @@ const blocIndex = (bloc?: string) => {
 interface RawMember { MkId?: number; FirstName?: string; LastName?: string; PositionName?: string }
 interface RawCommittee { CommitteeId?: number; CommitteeName?: string; members?: RawMember[] }
 interface RawMk { MkID?: number; FirstName?: string; LastName?: string; faction_name?: string }
-interface RawListed { id?: number; name?: string; ParentName?: string; chairman?: string }
+interface RawListed { id?: number; name?: string; ParentName?: string }
+// One committee as its own page on the Knesset site holds it (the composition of today)
+interface RawSeat { MkId?: number; Name?: string; PositionName?: string }
+interface RawDetails {
+  CommitteeName?: string;
+  Chairman?: RawSeat | null;
+  CommitteeMembers?: RawSeat[] | null;
+  SubtituteMembers?: RawSeat[] | null;
+  OverlookingMembers?: RawSeat[] | null;
+}
 
 type Role = 'chair' | 'member' | 'sub';
 const RANK: Record<Role, number> = { chair: 0, member: 1, sub: 2 };
@@ -139,19 +147,6 @@ function build(all: RawCommittee[], mkList: RawMk[], listed: RawListed[], dir: O
     }
     const members = [...byKey.values()];
     const l = listedByName.get(name);
-    // The members list may keep a chair who was replaced next to the new one (seen 17.12.2026:
-    // two chairs in ועדת הכספים). The committee's own page names one chair — that one is shown
-    // as the chair; the other stays a member, marked as the Knesset lists them.
-    const chairs = members.filter(m => m.role === 'chair');
-    const official = norm(l?.chairman ?? '');
-    const current = official ? chairs.find(m => norm(m.name) === official) : undefined;
-    if (current && chairs.length > 1) {
-      for (const m of chairs) {
-        if (m === current) continue;
-        m.role = 'member';
-        m.label = 'רשום גם כיו"ר';
-      }
-    }
     const counts = BLOCS.map(() => 0);
     for (const m of members) {
       people.get(m.key)?.seats.push({ key, committee: name, label: m.label });
@@ -176,19 +171,43 @@ function build(all: RawCommittee[], mkList: RawMk[], listed: RawListed[], dir: O
   };
 }
 
+/**
+ * The committees that exist today, each with the members its own page shows.
+ * (Until 17.12.2026 this read GetAllCommitteesMembersInKnesset in one call; that list turned out
+ * to be stale — it kept special committees that had been dissolved and members who had left,
+ * among them a chair who had become a minister. The committee list and each committee's
+ * details are what the Knesset's own committee pages show.)
+ */
+async function loadCommittees(listed: RawListed[]): Promise<RawCommittee[]> {
+  const pages = listed.filter(c => Number.isInteger(c.id));
+  return Promise.all(pages.map(async (c): Promise<RawCommittee> => {
+    const d = await getJson<RawDetails>(`CommitteeDetails/GetCommitteeDetails?committeeId=${c.id}&lang=he`);
+    const seat = (m: RawSeat, position: string): RawMember => ({ MkId: m.MkId, FirstName: m.Name, LastName: '', PositionName: position });
+    return {
+      CommitteeId: c.id,
+      CommitteeName: c.name ?? d.CommitteeName,
+      members: [
+        ...(d.Chairman ? [seat(d.Chairman, 'יושב-ראש')] : []),
+        ...(d.CommitteeMembers ?? []).map(m => seat(m, 'חבר')),
+        ...(d.SubtituteMembers ?? []).map(m => seat(m, 'ממלא מקום')),
+        ...(d.OverlookingMembers ?? []).map(m => seat(m, 'משקיף')),
+      ],
+    };
+  }));
+}
+
 async function load(): Promise<Loaded> {
   // Only the composition itself is essential; the rest degrades quietly
-  const [all, mks, listed, office] = await Promise.all([
-    getJson<RawCommittee[]>(`CommitteeDetails/GetAllCommitteesMembersInKnesset?Lang=he&knessetId=${KNESSET_ID}`),
+  const [listed, mks, office] = await Promise.all([
+    getJson<RawListed[]>('Committees/GetAllCommittees/HE'),
     getJson<{ Mks?: RawMk[] }>('MKs/GetMks?languageKey=he').catch(() => null),
-    getJson<RawListed[]>('Committees/GetAllCommittees/HE').catch(() => null),
     getOfficeData(),
   ]);
-  if (!Array.isArray(all)) throw new Error('תשובה לא צפויה מאתר הכנסת');
+  if (!Array.isArray(listed)) throw new Error('תשובה לא צפויה מאתר הכנסת');
   return build(
-    all,
+    await loadCommittees(listed),
     Array.isArray(mks?.Mks) ? mks.Mks : [],
-    Array.isArray(listed) ? listed : [],
+    listed,
     office.status === 'ok' ? office.data.mks ?? [] : [],
   );
 }
